@@ -1,0 +1,616 @@
+---
+title: "Bulk_RNA_Clean_Up"
+author: "Chris Hui"
+date: "2026-10-22"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r, message=FALSE}
+library(DESeq2)
+library(tidyverse)
+library(EnhancedVolcano)
+library(AnnotationDbi)
+library(org.Hs.eg.db)
+
+# Each row correspond to the count of each gene, and each column correspond to the raw count of a specific replicate of a certain treatment across different genes
+
+data_1 <- read.csv("gene_counts_matrix_1234.csv")
+
+head(data_1)
+
+```
+
+## Data cleaning
+```{r}
+# Remove all .bam with _rep3.bam at the end 
+data_2 <- data_1[, !grepl("_rep3\\.bam$", colnames(data_1))]
+
+# Remove one remaining NTC_CRISPRoff_3.bam
+data_3 <- data_2[, !grepl("NTC_CRISPRoff_3.bam", colnames(data_2))]
+
+# Remove all columns that have GFP at front 
+data_4 <- data_3[, !grepl("^GFP.*\\.bam$", colnames(data_3))]
+
+## Data cleaning is completed as to above
+```
+
+## Global analysis
+
+```{r}
+#Extract each sample name from the original dataset
+samples <- setdiff(colnames(data_4), "X")
+
+sample_sheet <- data.frame(
+  Sample    = samples,
+  Condition = sub("_rep[0-9]+\\.bam$", "", samples)
+)
+
+# The above sample sheet has an issue, not every file end of .bam, so we need to reclean it 
+
+sample_sheet_2 <- sample_sheet
+sample_sheet_2$Condition <- sub("_(rep)?[0-9]+\\.bam$", "", sample_sheet_2$Sample)
+
+sample_sheet_3 <- sample_sheet_2
+sample_sheet_3$Condition <- sub("_(r(ep)?)?[0-9]+\\.bam$", "", sample_sheet_3$Sample)
+
+write.csv(sample_sheet_3, "sample_sheet_3.csv", row.names = FALSE)
+
+metadata <- read.csv("sample_sheet_3.csv")
+
+counts <- as.matrix(data_4[, setdiff(colnames(data_4), "X")])
+rownames(counts) <- data_4$X
+
+coldata <- metadata
+rownames(coldata) <- coldata$Sample
+coldata$Condition <- factor(coldata$Condition)
+
+# Samples must be in the same order in both
+all(colnames(counts) == rownames(coldata))   # should be TRUE
+
+
+#DESeq analysis starts here 
+
+## Create DESeqDataSet
+dds <- DESeqDataSetFromMatrix(countData = counts,
+                              colData   = coldata,
+                              design    = ~ Condition)
+
+#Addition of a batch correction column
+colData(dds)$Batch <- factor(sub(".*_(r(ep)?)?([0-9]+)\\.bam$", "\\3", colnames(dds)))
+
+#Tell the model there is batch consideration
+design(dds) <- ~ Batch + Condition
+
+#Ask the model what is the significant genes disregarding batch effects, i.e. genes that show differential expression due to the difference of condition alone
+dds_2 <- DESeq(dds, test = "LRT", reduced = ~ Batch)
+
+
+Batch_corr <- results(dds_2)
+summary(Batch_corr, alpha = 0.05)
+sig <- subset(Batch_corr, padj < 0.05)
+sig <- sig[order(sig$padj), ]
+rownames(sig)   # the gene IDs
+sig  
+
+
+# Bonferroni correction rather than Benjamin Hochberg correction
+res_bonferroni <- results(dds_2, pAdjustMethod = "bonferroni")
+summary(res_bonferroni)
+sig_2 <- subset(res_bonferroni, padj < 0.05)
+sig_2 <- sig_2[order(sig_2$padj), ]
+
+rownames(sig_2)   # the gene IDs
+sig_2
+
+
+```
+
+## Pairwise analysis - same analysis as Erin
+
+```{r}
+#Run until dds_wald for GSEA analysis
+dds_wald <- DESeq(dds) 
+
+res_cas9 <- results(dds_wald,
+                    contrast = c("Condition", "Cas9", "NTC_Cas9"), alpha = 0.05)
+
+res_CBE <- results(dds_wald,
+                    contrast = c("Condition", "CBE", "NTC_CBE"), alpha = 0.05)
+
+res_ABE <- results(dds_wald,
+                    contrast = c("Condition", "ABE", "NTC_ABE"), alpha = 0.05)
+
+res_PE <- results(dds_wald,
+                    contrast = c("Condition", "PE", "NTC_PE"), alpha = 0.05)
+
+res_CRISPR <- results(dds_wald,
+                    contrast = c("Condition", "CRISPRoff", "NTC_CRISPRoff"), alpha = 0.05)
+
+
+summary(res_cas9)
+sig_cas9 <- subset(res_cas9, padj < 0.05)
+sig_cas9 <- sig_cas9[order(sig_cas9$padj), ]
+rownames(sig_cas9)   # the gene IDs
+sig_cas9
+# ENSG00000166710 = B2M, same as Erin
+
+
+summary(res_CBE)
+sig_CBE <- subset(res_CBE, padj < 0.05)
+sig_CBE <- sig_CBE[order(sig_CBE$padj), ]
+rownames(sig_CBE)   # the gene IDs
+sig_CBE
+
+summary(res_ABE)
+
+summary(res_PE)
+
+summary(res_CRISPR)
+
+
+# Nx up: Make volcano plot 
+
+ens_ids <- sub("\\..*$", "", rownames(dds_wald))
+
+symbols <- mapIds(org.Hs.eg.db,
+                  keys      = ens_ids,
+                  column    = "SYMBOL",
+                  keytype   = "ENSEMBL",
+                  multiVals = "first")
+
+
+p <- EnhancedVolcano(res_cas9,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.05,
+                     FCcutoff = 1,
+                     title = "Cas9 vs NTC_Cas9")
+
+
+ggsave("volcano_Cas9_vs_NTC_Cas9.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+
+
+p <- EnhancedVolcano(res_CBE,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.05,
+                     FCcutoff = 1,
+                     title = "CBE vs NTC_CBE")
+
+
+
+ggsave("volcano_CBE_vs_NTC_CBE.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+
+p <- EnhancedVolcano(res_ABE,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.05,
+                     FCcutoff = 1,
+                     title = "ABE vs NTC_ABE")
+
+
+
+ggsave("volcano_ABE_vs_NTC_ABE.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+
+p <- EnhancedVolcano(res_CRISPR,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.05,
+                     FCcutoff = 1,
+                     title = "CRISPR vs NTC_CRISPR")
+
+ggsave("volcano_CRISPR_vs_NTC_CRISPR.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+p <- EnhancedVolcano(res_PE,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.05,
+                     FCcutoff = 1,
+                     title = "PE vs NTC_PE")
+
+ggsave("volcano_PE_vs_NTC_PE.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+
+```
+
+## Pairwise analysis - change alpha to 0.1 same setup as above 
+
+### Make volcano for alpha 0.1 first
+
+```{r}
+res_cas9.1 <- results(dds_wald,
+                    contrast = c("Condition", "Cas9", "NTC_Cas9"), alpha = 0.1)
+
+summary(res_cas9.1)
+sig_cas9.1 <- subset(res_cas9.1, padj < 0.1)
+rownames(sig_cas9.1)   # the gene IDs
+sig_cas9.1
+
+#ENSG00000185880 not enough fold change effect
+#ENSG00000259672 = long non coding RNA, identity unknown
+
+res_CBE.1 <- results(dds_wald,
+                    contrast = c("Condition", "CBE", "NTC_CBE"), alpha = 0.1)
+
+#No effect on adjusting alpha for CBE
+
+res_ABE.1 <- results(dds_wald,
+                    contrast = c("Condition", "ABE", "NTC_ABE"), alpha = 0.1)
+
+summary(res_ABE.1)
+sig_ABE.1 <- subset(res_ABE.1, padj < 0.1)
+rownames(sig_ABE.1)   # the gene IDs
+sig_ABE.1
+#ENSG00000149474 = KAT14, not enough fold change effect 
+
+res_PE.1 <- results(dds_wald,
+                    contrast = c("Condition", "PE", "NTC_PE"), alpha = 0.1)
+
+summary(res_PE.1)
+sig_PE.1 <- subset(res_PE.1, padj < 0.1)
+rownames(sig_PE.1)   # the gene IDs
+sig_PE.1
+
+# ENSG00000218631: long non-coding RNA unidentified 
+
+res_CRISPR.1 <- results(dds_wald,
+                    contrast = c("Condition", "CRISPRoff", "NTC_CRISPRoff"), alpha = 0.1)
+
+summary(res_CRISPR.1)
+#No effect on adjusting alpha for CRISPR.1
+
+
+p <- EnhancedVolcano(res_cas9.1,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.1,
+                     FCcutoff = 1,
+                     title = "Cas9 vs NTC_Cas9")
+
+#lncRNA not recognisable in p, hence not showing it 
+
+ggsave("volcano_Cas9_vs_NTC_Cas9_0.1.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+
+p <- EnhancedVolcano(res_ABE.1,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.1,
+                     FCcutoff = 1,
+                     title = "ABE vs NTC_ABE")
+
+
+ggsave("volcano_ABE_vs_NTC_ABE_0.1.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+
+#CBE
+p <- EnhancedVolcano(res_CBE.1,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.1,
+                     FCcutoff = 1,
+                     title = "CBE vs NTC_CBE")
+
+ggsave("volcano_CBE_vs_NTC_CBE_0.1.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+
+#CRISPR
+p <- EnhancedVolcano(res_CRISPR.1,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.1,
+                     FCcutoff = 1,
+                     title = "CRISPR vs NTC_CRISPR")
+
+ggsave("volcano_CRISPR_vs_NTC_CRISPR_0.1.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+
+
+#PE
+p <- EnhancedVolcano(res_PE.1,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.1,
+                     FCcutoff = 1,
+                     title = "PE vs NTC_PE")
+
+ggsave("volcano_PE_vs_NTC_PE_0.1.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+
+```
+
+
+
+## Global analysis - only removing GFP
+
+```{r}
+data_2.1 <- data_1[, !grepl("^GFP.*\\.bam$", colnames(data_1))]
+
+
+#Extract each sample name from the original dataset
+samples.a <- setdiff(colnames(data_2.1), "X")
+
+sample_sheet.a <- data.frame(
+  Sample    = samples.a,
+  Condition = sub("_rep[0-9]+\\.bam$", "", samples.a)
+)
+
+# The above sample sheet has an issue, not every file end of .bam, so we need to reclean it 
+
+sample_sheet_2.a <- sample_sheet.a
+
+sample_sheet_2.a$Condition <- sub("_(rep)?[0-9]+\\.bam$", "", sample_sheet_2.a$Sample)
+
+sample_sheet_3.a <- sample_sheet_2.a
+sample_sheet_3.a$Condition <- sub("_(r(ep)?)?[0-9]+\\.bam$", "", sample_sheet_3.a$Sample)
+
+counts.a <- as.matrix(data_2.1[, setdiff(colnames(data_2.1), "X")])
+rownames(counts.a) <- data_2.1$X
+
+coldata.a <- sample_sheet_3.a
+rownames(coldata.a) <- coldata.a$Sample
+coldata.a$Condition <- factor(coldata.a$Condition)
+
+# Samples must be in the same order in both
+all(colnames(counts.a) == rownames(coldata.a))   # should be TRUE
+
+#Create DESeqDataSet
+dds.a <- DESeqDataSetFromMatrix(countData = counts.a,
+                              colData   = coldata.a,
+                              design    = ~ Condition)
+
+#Addition of a batch correction column
+colData(dds.a)$Batch <- factor(sub(".*_(r(ep)?)?([0-9]+)\\.bam$", "\\3", colnames(dds.a)))
+
+#Tell the model there is batch consideration
+design(dds.a) <- ~ Batch + Condition
+
+#Check the batch is named properly
+as.data.frame(colData(dds.a))
+
+#Ask the model what is the significant genes disregarding batch effects, i.e. genes that show differential expression due to the difference of condition alone
+dds_2.a <- DESeq(dds.a, test = "LRT", reduced = ~ Batch)
+
+Batch_corr.a <- results(dds_2.a)
+summary(Batch_corr.a, alpha = 0.05)
+
+sig.a <- subset(Batch_corr.a, padj < 0.05)
+sig.a  
+
+
+```
+
+## Pairwise analysis - only removing GFP - alpha 0.05
+
+```{r}
+dds_wald.a <- DESeq(dds.a) 
+
+summary(results(dds_wald), alpha = 0.05)
+
+res_cas9.a <- results(dds_wald.a,
+                    contrast = c("Condition", "Cas9", "NTC_Cas9"), alpha = 0.05)
+
+summary(res_cas9.a)
+
+
+res_ABE.a <- results(dds_wald.a,
+                    contrast = c("Condition", "ABE", "NTC_ABE"), alpha = 0.05)
+
+summary(res_ABE.a)
+
+res_CBE.a <- results(dds_wald.a,
+                    contrast = c("Condition", "CBE", "NTC_CBE"), alpha = 0.05)
+
+summary(res_ABE.a)
+
+
+res_CRISPR.a <- results(dds_wald.a,
+                    contrast = c("Condition", "CRISPRoff", "NTC_CRISPRoff"), alpha = 0.05)
+
+summary(res_CRISPR.a)
+
+
+res_PE.a <- results(dds_wald.a,
+                    contrast = c("Condition", "PE", "NTC_PE"), alpha = 0.05)
+
+summary(res_PE.a)
+
+ens_ids.a <- sub("\\..*$", "", rownames(dds_wald.a))
+
+symbols.a <- mapIds(org.Hs.eg.db,
+                  keys      = ens_ids.a,
+                  column    = "SYMBOL",
+                  keytype   = "ENSEMBL",
+                  multiVals = "first")
+
+
+#Volcano plot starts here 
+
+#ABE
+p <- EnhancedVolcano(res_ABE.a,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.05,
+                     FCcutoff = 1,
+                     title = "ABE vs NTC_ABE")
+
+ggsave("r4_volcano_ABE_vs_NTC_ABE.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+#cas9
+p <- EnhancedVolcano(res_cas9.a,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.05,
+                     FCcutoff = 1,
+                     title = "Cas9 vs NTC_Cas9")
+
+ggsave("r4_volcano_Cas9_vs_NTC_Cas9.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+#CBE
+p <- EnhancedVolcano(res_CBE.a,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.05,
+                     FCcutoff = 1,
+                     title = "CBE vs NTC_CBE")
+
+ggsave("r4_volcano_CBE_vs_NTC_CBE.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+#CRISPR
+p <- EnhancedVolcano(res_CRISPR.a,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.05,
+                     FCcutoff = 1,
+                     title = "CRISPR vs NTC_CRISPR")
+
+ggsave("r4_volcano_CRISPR_vs_NTC_CRISPR.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+#PE
+p <- EnhancedVolcano(res_PE.a,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.05,
+                     FCcutoff = 1,
+                     title = "PE vs NTC_PE")
+
+ggsave("r4_volcano_PE_vs_NTC_PE.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+
+
+
+```
+
+## Pairwise analysis - only removing GFP - alpha 0.1
+#### 30.10.2026
+
+```{r}
+res_cas9.a.1 <- results(dds_wald.a,
+                    contrast = c("Condition", "Cas9", "NTC_Cas9"), alpha = 0.1)
+
+summary(res_cas9.a.1)
+
+
+res_ABE.a.1 <- results(dds_wald.a,
+                    contrast = c("Condition", "ABE", "NTC_ABE"), alpha = 0.1)
+
+summary(res_ABE.a.1)
+
+res_CBE.a.1 <- results(dds_wald.a,
+                    contrast = c("Condition", "CBE", "NTC_CBE"), alpha = 0.1)
+
+summary(res_CBE.a.1)
+
+res_PE.a.1 <- results(dds_wald.a,
+                    contrast = c("Condition", "PE", "NTC_PE"), alpha = 0.1)
+
+summary(res_PE.a.1)
+
+res_CRISPR.a.1 <- results(dds_wald.a,
+                    contrast = c("Condition", "CRISPRoff", "NTC_CRISPRoff"), alpha = 0.1)
+
+summary(res_CRISPR.a.1)
+
+
+
+
+
+#Volcano plot starts here 
+
+#ABE
+p <- EnhancedVolcano(res_ABE.a.1,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.1,
+                     FCcutoff = 1,
+                     title = "ABE vs NTC_ABE")
+
+ggsave("r4.1_volcano_ABE_vs_NTC_ABE.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+#cas9
+p <- EnhancedVolcano(res_cas9.a.1,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.1,
+                     FCcutoff = 1,
+                     title = "Cas9 vs NTC_Cas9")
+
+ggsave("r4.1_volcano_Cas9_vs_NTC_Cas9.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+#CBE
+p <- EnhancedVolcano(res_CBE.a.1,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.1,
+                     FCcutoff = 1,
+                     title = "CBE vs NTC_CBE")
+
+ggsave("r4.1_volcano_CBE_vs_NTC_CBE.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+#CRISPR
+p <- EnhancedVolcano(res_CRISPR.a.1,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.1,
+                     FCcutoff = 1,
+                     title = "CRISPR vs NTC_CRISPR")
+
+ggsave("r4.1_volcano_CRISPR_vs_NTC_CRISPR.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+#PE
+p <- EnhancedVolcano(res_PE.a.1,
+                     lab = symbols,
+                     x = "log2FoldChange",
+                     y = "padj",
+                     pCutoff = 0.1,
+                     FCcutoff = 1,
+                     title = "PE vs NTC_PE")
+
+ggsave("r4.1_volcano_PE_vs_NTC_PE.png", plot = p,
+       width = 8, height = 8, dpi = 300)
+
+```
+
