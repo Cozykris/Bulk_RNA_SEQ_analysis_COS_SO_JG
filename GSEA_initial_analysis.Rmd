@@ -1,0 +1,585 @@
+---
+title: "GSEA_initial_analysis"
+author: "Chris Hui"
+date: "2026-11-12"
+output: html_document
+---
+
+Notes 
+21.12.2026
+1st principle:
+Understand what GSEA means ?
+what significant means ? 
+What is the directionality for the graphs ?
+Check how to interpret each plot
+Double check for code validity after completion
+Once res_cas9 is done, do the same for the other 
+
+Run the first notebook until dds_wald for GSEA analysis (done)
+
+https://yulab-smu.top/biomedical-knowledge-mining-book/enrichplot.html 
+
+Dot plot is most fundamental to show which terms are significant and how many genes contribute to that>
+Bar plot:
+It depicts the enrichment scores (e.g. p values) and gene count or ratio as bar height and color
+Manhattan plot is just a landscape format for dotplot 
+
+cnet plot important:
+Detailed view of which genes actually contribute to the term
+If no connecting genes between terms, not very useful 
+
+
+Upset plot: Which genes/terms are connected/shared ? 
+
+```{r}
+library(clusterProfiler)
+library(org.Hs.eg.db)
+library(enrichplot)
+library(ggplot2)
+```
+
+# Alpha 0.05, no exclusion of GFP
+```{r}
+res_cas9 <- results(dds_wald,
+                    contrast = c("Condition", "Cas9", "NTC_Cas9"), alpha = 0.05)
+
+res_CBE <- results(dds_wald,
+                    contrast = c("Condition", "CBE", "NTC_CBE"), alpha = 0.05)
+
+res_ABE <- results(dds_wald,
+                    contrast = c("Condition", "ABE", "NTC_ABE"), alpha = 0.05)
+
+res_PE <- results(dds_wald,
+                    contrast = c("Condition", "PE", "NTC_PE"), alpha = 0.05)
+
+res_CRISPR <- results(dds_wald,
+                    contrast = c("Condition", "CRISPRoff", "NTC_CRISPRoff"), alpha = 0.05)
+
+
+```
+
+# Cas9 vs NTC_cas9 
+## Initial setup
+```{r}
+
+#Add gene_ID for the first column name 
+
+if (!"gene_id" %in% colnames(res_cas9)) {
+  res_cas9 <- as.data.frame(res_cas9)
+  res_cas9 <- data.frame(gene_id = rownames(res_cas9), res_cas9, row.names = NULL)
+}
+
+#Fixing the res_cas9 into the suitable format before passing to GSEA
+eligible_cas9 <- is.finite(res_cas9$stat)
+
+annotation_keys <- AnnotationDbi::keys(org.Hs.eg.db, keytype = "ENSEMBL")
+
+eligible_cas9 <- eligible_cas9 & res_cas9$gene_id %in% annotation_keys
+
+ranking <- res_cas9$stat[eligible_cas9]
+
+names(ranking) <- res_cas9$gene_id[eligible_cas9]
+
+ranking <- sort(ranking, decreasing = TRUE)
+
+cat("Rows in input table:", nrow(res_cas9), "\n")
+
+```
+
+# Run GSEA on the complete ranking on res_cas9
+```{r}
+
+#QC before running gsea
+head(names(ranking))     # do they look like "ENSG00000141510" (no ".17")?
+length(ranking)          # how many genes are in the ranking?
+mean(res_cas9$gene_id %in% annotation_keys) # should be high (roughly > 0.8)
+
+
+set.seed(1)
+
+gsea_cas9 <- gseGO(
+  geneList      = ranking,
+  OrgDb         = org.Hs.eg.db,
+  keyType       = "ENSEMBL",
+  ont           = "BP",
+  minGSSize     = 100,
+  maxGSSize     = 300,
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 1,
+  eps           = 0,
+  verbose       = FALSE
+)
+
+gsea_cas9
+
+head(as.data.frame(gsea_cas9))
+```
+
+#Dot plot summary for res_cas9 - summary
+```{r}
+p_gsea_dot <- dotplot(gsea_cas9, showCategory = 10) +
+  ggtitle("GSEA: biological processes across the full ranking")
+p_gsea_dot
+
+q <- dotplot(gsea_cas9, showCategory = 10, split = ".sign") + facet_grid(. ~ .sign)
+ggsave("dotplot_cas9.png", plot = q,
+       width = 20, height = 14, units = "in",
+       dpi = 600, bg = "white")
+```
+
+
+# GSEA plot 
+
+##A GSEA plot shows where a gene set's genes fall along your list of all genes ranked from most upregulated to most downregulated, and the running enrichment score (green curve) shows whether they cluster at the upregulated end (positive peak) or the downregulated end (negative dip). For your plot: cardiac septum development genes cluster among the upregulated genes, with a peak enrichment score of about +0.58.
+
+```{r}
+if (nrow(as.data.frame(gsea_cas9)) > 0) {
+  gseaplot2(gsea_cas9, geneSetID = 1, title = gsea_cas9$Description[1])
+}
+
+library(clusterProfiler)
+library(enrichplot)
+
+res <- as.data.frame(gsea_cas9)          # or gsea_res@result
+head(res[, c("ID", "Description", "NES", "p.adjust")])
+
+# Search by name (case-insensitive)
+res[grep("cardiac septum", res$Description, ignore.case = TRUE),
+    c("ID", "Description", "NES", "p.adjust")]
+
+g <- gseaplot2(gsea_cas9, geneSetID = "GO:0003279", title = "Cardiac septum development")
+ggsave("GSEA_plot_cardiac_septum_development.png", plot = g,
+       width = 20, height = 14, units = "in",
+       dpi = 600, bg = "white")
+```
+
+
+#Upsetplot - fold change distribution on y-axis 
+
+## Only cardiac septum development is up-regulated after Cas9 editing, and the genes do not overlap with other terms 
+## Most of the other terms are connected, and they are all down regulated 
+```{r}
+h <- upsetplot(gsea_cas9)
+ggsave("upset_plot_cas9.png", plot = h,
+       width = 20, height = 14, units = "in",
+       dpi = 600, bg = "white")
+```
+
+#goplot from 34 in the manual 
+
+## How terms are related and topology !
+```{r}
+x <- goplot(gsea_cas9)
+
+ggsave("topology_plot_cas9.png", plot = x,
+       width = 20, height = 14, units = "in",
+       dpi = 600, bg = "white")
+```
+
+
+
+
+# CBE vs NTC_CBE
+## Initial setup
+```{r}
+
+#Add gene_ID for the first column name 
+
+if (!"gene_id" %in% colnames(res_CBE)) {
+  res_CBE <- as.data.frame(res_CBE)
+  res_CBE <- data.frame(gene_id = rownames(res_CBE), res_CBE, row.names = NULL)
+}
+
+#Fixing the res_cas9 into the suitable format before passing to GSEA
+eligible_CBE <- is.finite(res_CBE$stat)
+
+annotation_keys <- AnnotationDbi::keys(org.Hs.eg.db, keytype = "ENSEMBL")
+
+eligible_CBE <- eligible_CBE & res_CBE$gene_id %in% annotation_keys
+
+ranking <- res_CBE$stat[eligible_CBE]
+
+names(ranking) <- res_CBE$gene_id[eligible_CBE]
+
+ranking <- sort(ranking, decreasing = TRUE)
+
+cat("Rows in input table:", nrow(res_cas9), "\n")
+
+```
+
+# Run GSEA on the complete ranking on res_cas9
+```{r}
+
+#QC before running gsea
+head(names(ranking))     # do they look like "ENSG00000141510" (no ".17")?
+length(ranking)          # how many genes are in the ranking?
+mean(res_CBE$gene_id %in% annotation_keys) # should be high (roughly > 0.8)
+
+
+set.seed(1)
+
+gsea_CBE <- gseGO(
+  geneList      = ranking,
+  OrgDb         = org.Hs.eg.db,
+  keyType       = "ENSEMBL",
+  ont           = "BP",
+  minGSSize     = 100,
+  maxGSSize     = 300,
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 1,
+  eps           = 0,
+  verbose       = FALSE
+)
+
+gsea_CBE
+
+head(as.data.frame(gsea_CBE))
+```
+
+#Dot plot summary for res_cas9 - summary
+```{r}
+p_gsea_CBE_dot <- dotplot(gsea_CBE, showCategory = 10) +
+  ggtitle("GSEA: biological processes across the full ranking")
+
+p_gsea_CBE_dot
+
+dotplot(gsea_CBE, showCategory = 10, split = ".sign") + facet_grid(. ~ .sign)
+```
+
+#Upsetplot - fold change distribution on y-axis 
+
+## Only cardiac septum development is up-regulated after Cas9 editing, and the genes do not overlap with other terms 
+## Most of the other terms are connected, and they are all down regulated 
+
+```{r}
+upsetplot(gsea_CBE)
+```
+
+# GSEA plot 
+
+##A GSEA plot shows where a gene set's genes fall along your list of all genes ranked from most upregulated to most downregulated, and the running enrichment score (green curve) shows whether they cluster at the upregulated end (positive peak) or the downregulated end (negative dip). For your plot: cardiac septum development genes cluster among the upregulated genes, with a peak enrichment score of about +0.58.
+
+```{r}
+if (nrow(as.data.frame(gsea_CBE)) > 0) {
+  gseaplot2(gsea_CBE, geneSetID = 1, title = gsea_CBE$Description[1])
+}
+
+library(clusterProfiler)
+library(enrichplot)
+
+res <- as.data.frame(gsea_CBE)          # or gsea_res@result
+head(res[, c("ID", "Description", "NES", "p.adjust")])
+
+# Search by name (case-insensitive)
+res[grep("heart morphogenesis", res$Description, ignore.case = TRUE),
+    c("ID", "Description", "NES", "p.adjust")]
+
+gseaplot2(gsea_cas9, geneSetID = "GO:0003007", title = "Heart morphogenesis")
+```
+
+
+```{r}
+library(clusterProfiler)
+library(enrichplot)
+
+res <- as.data.frame(gsea_CBE)          # or gsea_res@result
+head(res[, c("ID", "Description", "NES", "p.adjust")])
+
+# Search by name (case-insensitive)
+res[grep("cardiac chamber development", res$Description, ignore.case = TRUE),
+    c("ID", "Description", "NES", "p.adjust")]
+
+gseaplot2(gsea_cas9, geneSetID = "GO:0003205", title = "Cardiac chamber development")
+```
+
+
+
+#goplot from 34 in the manual 
+
+## How terms are related and topology !
+```{r}
+goplot(gsea_CBE)
+```
+
+
+
+
+
+# ABE vs NTC_ABE 
+## Initial setup
+```{r}
+
+#Add gene_ID for the first column name 
+
+if (!"gene_id" %in% colnames(res_ABE)) {
+  res_ABE <- as.data.frame(res_ABE)
+  res_ABE <- data.frame(gene_id = rownames(res_ABE), res_ABE, row.names = NULL)
+}
+
+#Fixing the res_ABE into the suitable format before passing to GSEA
+eligible_ABE <- is.finite(res_ABE$stat)
+
+annotation_keys <- AnnotationDbi::keys(org.Hs.eg.db, keytype = "ENSEMBL")
+
+eligible_ABE <- eligible_ABE & res_ABE$gene_id %in% annotation_keys
+
+ranking <- res_ABE$stat[eligible_ABE]
+
+names(ranking) <- res_ABE$gene_id[eligible_ABE]
+
+ranking <- sort(ranking, decreasing = TRUE)
+
+cat("Rows in input table:", nrow(res_ABE), "\n")
+
+```
+
+# Run GSEA on the complete ranking on res_ABE
+```{r}
+
+#QC before running gsea
+head(names(ranking))     # do they look like "ENSG00000141510" (no ".17")?
+length(ranking)          # how many genes are in the ranking?
+mean(res_ABE$gene_id %in% annotation_keys) # should be high (roughly > 0.8)
+
+
+set.seed(1)
+
+gsea_ABE <- gseGO(
+  geneList      = ranking,
+  OrgDb         = org.Hs.eg.db,
+  keyType       = "ENSEMBL",
+  ont           = "BP",
+  minGSSize     = 100,
+  maxGSSize     = 300,
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 1,
+  eps           = 0,
+  verbose       = FALSE
+)
+
+gsea_ABE
+
+head(as.data.frame(gsea_ABE))
+```
+
+#Dot plot summary for res_ABE - summary
+```{r}
+p_gsea_dot <- dotplot(gsea_ABE, showCategory = 10) +
+  ggtitle("GSEA: biological processes across the full ranking")
+
+p_gsea_dot
+
+dotplot(gsea_ABE, showCategory = 10, split = ".sign") + facet_grid(. ~ .sign)
+```
+
+
+# GSEA plot 
+
+## None of the terms are really relevant to cardiac development
+
+
+#Upsetplot - fold change distribution on y-axis 
+
+## ABE result: (fill in after running)
+```{r}
+upsetplot(gsea_ABE)
+```
+
+## How terms are related and topology !
+```{r}
+goplot(gsea_ABE)
+```
+
+
+
+
+
+# CRISPR vs NTC_CRISPR 
+## Initial setup
+```{r}
+
+#Add gene_ID for the first column name 
+
+if (!"gene_id" %in% colnames(res_CRISPR)) {
+  res_CRISPR <- as.data.frame(res_CRISPR)
+  res_CRISPR <- data.frame(gene_id = rownames(res_CRISPR), res_CRISPR, row.names = NULL)
+}
+
+#Fixing the res_CRISPR into the suitable format before passing to GSEA
+eligible_CRISPR <- is.finite(res_CRISPR$stat)
+
+annotation_keys <- AnnotationDbi::keys(org.Hs.eg.db, keytype = "ENSEMBL")
+
+eligible_CRISPR <- eligible_CRISPR & res_CRISPR$gene_id %in% annotation_keys
+
+ranking <- res_CRISPR$stat[eligible_CRISPR]
+
+names(ranking) <- res_CRISPR$gene_id[eligible_CRISPR]
+
+ranking <- sort(ranking, decreasing = TRUE)
+
+cat("Rows in input table:", nrow(res_CRISPR), "\n")
+
+```
+
+# Run GSEA on the complete ranking on res_CRISPR
+```{r}
+
+#QC before running gsea
+head(names(ranking))     # do they look like "ENSG00000141510" (no ".17")?
+length(ranking)          # how many genes are in the ranking?
+mean(res_CRISPR$gene_id %in% annotation_keys) # should be high (roughly > 0.8)
+
+
+set.seed(1)
+
+gsea_CRISPR <- gseGO(
+  geneList      = ranking,
+  OrgDb         = org.Hs.eg.db,
+  keyType       = "ENSEMBL",
+  ont           = "BP",
+  minGSSize     = 100,
+  maxGSSize     = 300,
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 1,
+  eps           = 0,
+  verbose       = FALSE
+)
+
+gsea_CRISPR
+
+head(as.data.frame(gsea_CRISPR))
+```
+
+#Dot plot summary for res_CRISPR - summary
+```{r}
+p_gsea_dot <- dotplot(gsea_CRISPR, showCategory = 10) +
+  ggtitle("GSEA: biological processes across the full ranking")
+
+p_gsea_dot
+
+dotplot(gsea_CRISPR, showCategory = 10, split = ".sign") + facet_grid(. ~ .sign)
+```
+
+
+# GSEA plot 
+## No related terms
+
+#Upsetplot - fold change distribution on y-axis 
+
+## CRISPR result: (fill in after running)
+```{r}
+upsetplot(gsea_CRISPR)
+```
+
+#goplot from 34 in the manual 
+
+## How terms are related and topology !
+```{r}
+goplot(gsea_CRISPR)
+```
+
+
+# PE vs NTC_PE 
+## Initial setup
+```{r}
+
+#Add gene_ID for the first column name 
+
+if (!"gene_id" %in% colnames(res_PE)) {
+  res_PE <- as.data.frame(res_PE)
+  res_PE <- data.frame(gene_id = rownames(res_PE), res_PE, row.names = NULL)
+}
+
+#Fixing the res_PE into the suitable format before passing to GSEA
+eligible_PE <- is.finite(res_PE$stat)
+
+annotation_keys <- AnnotationDbi::keys(org.Hs.eg.db, keytype = "ENSEMBL")
+
+eligible_PE <- eligible_PE & res_PE$gene_id %in% annotation_keys
+
+ranking <- res_PE$stat[eligible_PE]
+
+names(ranking) <- res_PE$gene_id[eligible_PE]
+
+ranking <- sort(ranking, decreasing = TRUE)
+
+cat("Rows in input table:", nrow(res_PE), "\n")
+
+```
+
+# Run GSEA on the complete ranking on res_PE
+```{r}
+
+#QC before running gsea
+head(names(ranking))     # do they look like "ENSG00000141510" (no ".17")?
+length(ranking)          # how many genes are in the ranking?
+mean(res_PE$gene_id %in% annotation_keys) # should be high (roughly > 0.8)
+
+
+set.seed(1)
+
+gsea_PE <- gseGO(
+  geneList      = ranking,
+  OrgDb         = org.Hs.eg.db,
+  keyType       = "ENSEMBL",
+  ont           = "BP",
+  minGSSize     = 100,
+  maxGSSize     = 300,
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 1,
+  eps           = 0,
+  verbose       = FALSE
+)
+
+gsea_PE
+
+head(as.data.frame(gsea_PE))
+```
+
+#Dot plot summary for res_PE - summary
+```{r}
+p_gsea_dot <- dotplot(gsea_PE, showCategory = 10) +
+  ggtitle("GSEA: biological processes across the full ranking")
+
+p_gsea_dot
+
+dotplot(gsea_PE, showCategory = 10, split = ".sign") + facet_grid(. ~ .sign)
+```
+
+
+# GSEA plot 
+
+## Show cardiac septum development based on dot plot 
+```{r}
+if (nrow(as.data.frame(gsea_PE)) > 0) {
+  gseaplot2(gsea_PE, geneSetID = 1, title = gsea_PE$Description[1])
+}
+
+library(clusterProfiler)
+library(enrichplot)
+
+res <- as.data.frame(gsea_PE)          # or gsea_PE@result
+head(res[, c("ID", "Description", "NES", "p.adjust")])
+
+# Search by name (case-insensitive)
+res[grep("cardiac septum", res$Description, ignore.case = TRUE),
+    c("ID", "Description", "NES", "p.adjust")]
+
+gseaplot2(gsea_PE, geneSetID = "GO:0003279", title = "Cardiac septum development")
+```
+
+
+#Upsetplot - fold change distribution on y-axis 
+
+## PE result: (fill in after running)
+```{r}
+upsetplot(gsea_PE)
+```
+
+#goplot from 34 in the manual 
+
+## How terms are related and topology !
+```{r}
+goplot(gsea_PE)
+```
